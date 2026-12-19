@@ -3,8 +3,8 @@
 # then update `version` and `sha256` (printed by the script). Install it with:
 #   brew install --cask ./packaging/homebrew/ternarygrid.rb
 cask "ternarygrid" do
-  version "0.7.13"
-  sha256 "e6fbfb5ffa521394351669f7cb607514e4defddcfd845151b84af0468070b7b3"
+  version "0.7.14"
+  sha256 "d6c6add32efeb3ec7cf2a3ce9a0b96e34f4b9c5bde1abf685944b53762e2e23e"
 
   url "https://github.com/ilhamnadhif/ternarygrid/releases/download/v#{version}/TernaryGrid-#{version}.dmg"
   name "TernaryGrid"
