@@ -2829,15 +2829,9 @@ pub fn object_menu(ui: &mut Ui, cx: &mut AppContext, conn: &str, obj: &ObjectRef
         cx.push(AppCommand::OpenObject { connection: c.clone(), object: obj.clone(), page: ObjectPage::Ddl });
         ui.close();
     }
-    if sql && obj.kind.is_table_like() {
-        if ternarygrid_ui::kit::menu_item(ui, Some(icon::PENCIL), tr("Edit table"), "").clicked() {
-            cx.push(AppCommand::EditTable { connection: c.clone(), table: obj.clone() });
-            ui.close();
-        }
-        if in_navigator && ternarygrid_ui::kit::menu_item(ui, Some(icon::GRAPH), tr("ER diagram"), "").clicked() {
-            cx.push(AppCommand::OpenErDiagram { connection: c.clone(), schema: obj.schema_ref(), tables: vec![obj.name.clone()] });
-            ui.close();
-        }
+    if sql && obj.kind.is_table_like() && in_navigator && ternarygrid_ui::kit::menu_item(ui, Some(icon::GRAPH), tr("ER diagram"), "").clicked() {
+        cx.push(AppCommand::OpenErDiagram { connection: c.clone(), schema: obj.schema_ref(), tables: vec![obj.name.clone()] });
+        ui.close();
     }
     if sql {
         ternarygrid_ui::kit::submenu(ui, Some(icon::FILE_CODE), tr("Generate SQL"), 150.0, &mut |ui| {

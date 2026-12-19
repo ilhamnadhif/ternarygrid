@@ -1,6 +1,7 @@
 //! Object editor (FR-N4): properties, data, DDL, dependencies and statistics of
 //! a database object.
 
+use super::table_designer::{Page as DesignPage, TableDesignerTab};
 use crate::backend::{Backend, Loadable};
 use crate::command::{AppCommand, ObjectPage};
 use crate::conn::session::SessionHandle;
@@ -20,6 +21,8 @@ use ternarygrid_ui::kit;
 enum TablePage {
     Columns,
     Constraints,
+    Checks,
+    Options,
     ForeignKeys,
     References,
     Indexes,
@@ -28,11 +31,28 @@ enum TablePage {
     VirtualModel,
 }
 
+impl TablePage {
+    fn design_page(self) -> Option<DesignPage> {
+        match self {
+            TablePage::Columns => Some(DesignPage::Columns),
+            TablePage::Constraints => Some(DesignPage::Keys),
+            TablePage::Checks => Some(DesignPage::Checks),
+            TablePage::Indexes => Some(DesignPage::Indexes),
+            TablePage::ForeignKeys => Some(DesignPage::ForeignKeys),
+            TablePage::Triggers => Some(DesignPage::Triggers),
+            TablePage::Options => Some(DesignPage::Options),
+            _ => None,
+        }
+    }
+}
+
 pub struct ObjectEditorTab {
     pub conn: String,
     pub obj: ObjectRef,
     pub page: ObjectPage,
     table_page: TablePage,
+    designer: Option<Box<TableDesignerTab>>,
+    stale: bool,
     props: Loadable<Vec<Property>>,
     table: Loadable<Arc<TableDef>>,
     ddl: Loadable<String>,
@@ -57,6 +77,8 @@ impl ObjectEditorTab {
             obj,
             page,
             table_page: TablePage::Columns,
+            designer: None,
+            stale: false,
             props: Loadable::NotLoaded,
             table: Loadable::NotLoaded,
             ddl: Loadable::NotLoaded,
@@ -93,12 +115,43 @@ impl ObjectEditorTab {
         }
     }
 
+    pub(crate) fn show_columns(&mut self) {
+        self.page = ObjectPage::Properties;
+        self.table_page = TablePage::Columns;
+    }
+
+    fn poll_designer(&mut self, ctx: &egui::Context, cx: &mut AppContext) {
+        if let Some(d) = &mut self.designer {
+            d.poll_background(ctx, cx);
+            if !d.is_ready() {
+                // Successful ALTER invalidates the old result columns.
+                if let Some(p) = self.data.as_mut().and_then(|data| data.panel.as_mut())
+                    && !p.has_changes()
+                    && !p.is_saving()
+                {
+                    p.refresh(cx);
+                }
+                self.refresh();
+            }
+        }
+    }
+
     fn refresh(&mut self) {
+        if self.designer.as_ref().is_some_and(|d| !d.is_dirty() && !d.is_executing()) {
+            self.designer = None;
+        }
+        self.stale = self.designer.is_some();
         self.props = Loadable::NotLoaded;
         self.table = Loadable::NotLoaded;
         self.ddl = Loadable::NotLoaded;
         self.deps = Loadable::NotLoaded;
         self.stats = Loadable::NotLoaded;
+    }
+
+    fn data_pending(&self) -> bool {
+        self.data
+            .as_ref()
+            .is_some_and(|data| data.is_dirty() || data.panel.as_ref().is_some_and(|p| p.is_saving()) || data.transaction_session().is_some_and(|s| s.has_uncommitted_writes()))
     }
 
     fn properties_page(&mut self, ui: &mut Ui, cx: &mut AppContext) {
@@ -108,8 +161,21 @@ impl ObjectEditorTab {
         let is_table = self.obj.kind.is_table_like() || matches!(self.obj.kind, ObjectKind::View | ObjectKind::MaterializedView);
         if is_table {
             let obj = self.obj.clone();
-            Self::load(&mut self.table, cx.backend, session, move |s| crate::conn::meta::load_relation_definition(s, obj));
+            Self::load(&mut self.table, cx.backend, session.clone(), move |s| crate::conn::meta::load_relation_definition(s, obj));
+            if self.obj.kind.is_table_like()
+                && cx.conns.config(&self.conn).is_some_and(|c| !c.read_only && c.kind.language().is_sql())
+                && let (Some(t), Some(session)) = (self.table.get(), session)
+            {
+                if self.stale && self.designer.as_ref().is_some_and(|d| !d.is_dirty() && !d.is_executing()) {
+                    self.designer = None;
+                }
+                let d = self.designer.get_or_insert_with(|| Box::new(TableDesignerTab::embedded(self.conn.clone(), self.obj.clone(), &session, t)));
+                if self.stale {
+                    self.stale = !d.matches_definition(t);
+                }
+            }
         }
+        let pending = self.data_pending();
         let mut retry = false;
         let gap = ui.spacing().item_spacing.y;
         if !is_table {
@@ -130,7 +196,7 @@ impl ObjectEditorTab {
         let def = self.table.get();
         let count = |n: Option<usize>| n.filter(|n| *n > 0).map(|n| n.to_string());
         let constraints = def.map(|t| t.primary_key.iter().count() + t.unique_keys.len() + t.checks.len());
-        let sub_pages = [
+        let mut sub_pages = vec![
             (TablePage::Columns, tr("Columns"), count(def.map(|t| t.columns.len()))),
             (TablePage::Constraints, tr("Constraints"), count(constraints)),
             (TablePage::ForeignKeys, tr("Foreign keys"), count(def.map(|t| t.foreign_keys.len()))),
@@ -140,13 +206,23 @@ impl ObjectEditorTab {
             (TablePage::Partitions, tr("Partitions"), count(def.map(|t| t.partitions.len()))),
             (TablePage::VirtualModel, tr("Virtual model"), None),
         ];
+        if let Some(d) = &self.designer {
+            sub_pages[1] = (TablePage::Constraints, tr("Keys"), None);
+            sub_pages.insert(2, (TablePage::Checks, tr("Checks"), None));
+            sub_pages.push((TablePage::Options, tr("Options"), None));
+            for (page, _, badge) in &mut sub_pages {
+                if let Some(page) = page.design_page() {
+                    *badge = count(d.count(page));
+                }
+            }
+        }
         ui.add_space(10.0);
         let width = ui.available_width();
         ui.allocate_ui_with_layout(egui::vec2(width, SUB_BAR_H), egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.set_min_height(SUB_BAR_H);
             ui.spacing_mut().item_spacing.x = 8.0;
-            if self.obj.kind.is_table_like() && kit::button_full(ui, kit::Kind::Secondary, Some(icon::PENCIL), tr("Edit table"), true, false).clicked() {
-                cx.push(AppCommand::EditTable { connection: self.conn.clone(), table: self.obj.clone() });
+            if let Some(d) = &mut self.designer {
+                d.actions(ui, cx, self.stale || pending);
             }
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 egui::ScrollArea::horizontal()
@@ -166,7 +242,8 @@ impl ObjectEditorTab {
                     });
             });
         });
-        ui.add_space((10.0 - gap).max(0.0));
+        let spacing = if self.designer.is_some() && self.table_page == TablePage::Columns { 4.0 } else { 10.0 };
+        ui.add_space(spacing - gap);
         if let Some(t) = self.table.get().cloned() {
             // Rows and size are in the title.
             let options: Vec<String> = t.options.iter().map(|(k, v)| format!("{k}: {v}")).collect();
@@ -192,11 +269,24 @@ impl ObjectEditorTab {
             return;
         }
         let Some(t) = self.table.get().cloned() else { return };
+        if let Some(d) = &mut self.designer {
+            if self.stale {
+                ui.colored_label(ternarygrid_ui::pal(ui).warn, tr("The table definition changed. Revert the draft to reload it."));
+            }
+            if pending && d.is_dirty() {
+                ui.colored_label(ternarygrid_ui::pal(ui).warn, tr("Finish pending data changes before saving the table definition."));
+            }
+            if let Some(page) = self.table_page.design_page() {
+                d.embedded_page(ui, cx, page);
+                return;
+            }
+        }
         let fmt_cols = |c: &[String]| c.join(", ");
         // A name some rows lack: "(unnamed)", faint (a page where none has one drops the column).
         let some_names = |names: &[Option<String>]| names.iter().any(|n| n.as_deref().is_some_and(|n| !n.is_empty()));
         let name_or_unset = |n: &Option<String>| n.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| widgets::unset(tr("(unnamed)")));
         match self.table_page {
+            TablePage::Checks | TablePage::Options => self.table_page = TablePage::Columns,
             TablePage::Columns => {
                 let fk_columns: Vec<&str> = t.foreign_keys.iter().flat_map(|fk| fk.columns.iter().map(String::as_str)).collect();
                 let rows: Vec<Vec<String>> = t
@@ -795,11 +885,17 @@ impl TabView for ObjectEditorTab {
     }
 
     fn is_dirty(&self) -> bool {
-        self.data.as_ref().is_some_and(|d| d.is_dirty())
+        self.designer.as_ref().is_some_and(|d| d.is_dirty()) || self.data.as_ref().is_some_and(|d| d.is_dirty())
     }
 
     fn tab_activity(&self) -> crate::tabs::TabActivity {
         use crate::tabs::{TabActivity, first_line};
+        if let Some(d) = &self.designer {
+            let act = d.tab_activity();
+            if !matches!(act, TabActivity::Idle) {
+                return act;
+            }
+        }
         if let Some(d) = &self.data {
             let act = d.tab_activity();
             if !matches!(act, TabActivity::Idle) {
@@ -832,6 +928,7 @@ impl TabView for ObjectEditorTab {
     }
 
     fn poll_background(&mut self, ctx: &egui::Context, cx: &mut AppContext) {
+        self.poll_designer(ctx, cx);
         if self.props.is_loading() {
             self.props.poll();
         }
@@ -856,6 +953,12 @@ impl TabView for ObjectEditorTab {
     }
 
     fn ui(&mut self, ui: &mut Ui, cx: &mut AppContext) {
+        if self.page != ObjectPage::Data
+            && let Some(data) = &mut self.data
+        {
+            data.poll_background(cx);
+        }
+        self.poll_designer(ui.ctx(), cx);
         if !cx.conns.is_connected(&self.conn) {
             kit::empty_state(ui, icon::PLUGS, tr("The connection is closed."), tr("Reconnect to inspect this object or browse its data."), |ui| {
                 if kit::primary_icon(ui, icon::PLUGS_CONNECTED, tr("Connect")).clicked() {
@@ -896,8 +999,10 @@ impl TabView for ObjectEditorTab {
     }
 
     fn on_action(&mut self, action: crate::keys::Action, cx: &mut AppContext) -> bool {
+        let pending = self.data_pending();
         match (&mut self.data, self.page) {
             (Some(d), ObjectPage::Data) => d.on_action(action, cx),
+            (_, ObjectPage::Properties) if !self.stale && !pending => self.designer.as_mut().is_some_and(|d| d.on_action(action, cx)),
             _ => false,
         }
     }
@@ -916,6 +1021,7 @@ impl TabView for ObjectEditorTab {
     fn focus_context(&self) -> crate::keys::ActionContext {
         match (&self.data, self.page) {
             (Some(d), ObjectPage::Data) => d.focus_context(),
+            (_, ObjectPage::Properties) => self.designer.as_ref().map_or(crate::keys::ActionContext::Global, |d| d.focus_context()),
             _ => crate::keys::ActionContext::Global,
         }
     }

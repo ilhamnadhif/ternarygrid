@@ -455,7 +455,7 @@ impl Model {
 // --------------------------------------------------------------- the tab
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Page {
+pub(super) enum Page {
     Columns,
     Keys,
     Indexes,
@@ -539,6 +539,104 @@ impl TableDesignerTab {
     pub fn edit(conn: String, table: ObjectRef) -> Self {
         let schema = table.schema_ref();
         TableDesignerTab::blank(conn, schema, Some(table))
+    }
+
+    /// Share the object editor's definition and database-specific session.
+    pub(super) fn embedded(conn: String, table: ObjectRef, session: &SessionHandle, def: &TableDef) -> Self {
+        let mut d = Self::edit(conn, table);
+        d.kind = session.kind();
+        d.dialect = Some(session.dialect());
+        d.lang = Some(SqlLanguage::new(session.dialect()));
+        d.reset_to(def.clone());
+        d
+    }
+
+    pub(super) fn matches_definition(&mut self, def: &TableDef) -> bool {
+        let Some(original) = self.original.as_mut() else { return false };
+        // Statistics can change between refreshes without changing the schema.
+        original.row_estimate = def.row_estimate;
+        original.size_bytes = def.size_bytes;
+        original == def
+    }
+
+    pub(super) fn count(&self, page: Page) -> Option<usize> {
+        let m = &self.model;
+        Some(match page {
+            Page::Columns => m.columns.len(),
+            Page::Keys => usize::from(!m.pk.is_empty()) + m.uniques.len(),
+            Page::Checks => m.checks.len(),
+            Page::Indexes => m.indexes.len(),
+            Page::ForeignKeys => m.fks.len(),
+            Page::Triggers => m.triggers.len(),
+            Page::Options => return None,
+        })
+    }
+
+    pub(super) fn actions(&mut self, ui: &mut Ui, cx: &mut AppContext, blocked: bool) {
+        let dirty = self.is_dirty() && !self.is_executing();
+        let issues = self.issues();
+        let can_save = dirty && !blocked && issues.is_empty() && !self.statements().is_empty();
+        let save = ui.add_enabled_ui(can_save, |ui| kit::button_full(ui, kit::Kind::Primary, Some(icon::CHECK), tr("Save"), true, false)).inner;
+        if save.clicked() {
+            self.confirm = true;
+        }
+        if dirty && !can_save && !blocked {
+            save.on_disabled_hover_text(if issues.is_empty() { tr("No changes to apply.").to_string() } else { issues.join("\n") });
+        }
+        if dirty && kit::button_full(ui, kit::Kind::Secondary, None, tr("Revert"), true, false).clicked() {
+            self.model = self.baseline.clone();
+            self.exec_error = None;
+            self.selected = None;
+            self.confirm = false;
+        }
+        if self.exec.is_some() {
+            ui.spinner();
+            ui.ctx().request_repaint_after(Duration::from_millis(100));
+        }
+        if blocked {
+            self.confirm = false;
+        }
+        self.dialogs(ui, cx);
+    }
+
+    pub(super) fn embedded_page(&mut self, ui: &mut Ui, cx: &mut AppContext, page: Page) {
+        if let Some(e) = &self.exec_error {
+            crate::widgets::error_box(ui, e);
+        }
+        ui.add_enabled_ui(self.exec.is_none(), |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            // Keep fields usable in split panes, including the rightmost remove button.
+            let width = ui.available_width().max(900.0);
+            egui::ScrollArea::horizontal().id_salt(("td_horizontal", self.uid, page as u8)).auto_shrink([false, false]).show(ui, |ui| {
+                ui.set_width(width);
+                self.page_body(ui, cx, page, true);
+            });
+        });
+    }
+
+    fn page_body(&mut self, ui: &mut Ui, cx: &mut AppContext, page: Page, embedded: bool) {
+        match page {
+            Page::Columns => self.columns_page(ui, embedded),
+            page => {
+                // One width for every page: their cards and tables end at the same edge.
+                let max_w = 1040.0;
+                egui::ScrollArea::vertical().id_salt(("td_page", self.uid)).auto_shrink([false, false]).show(ui, |ui| {
+                    egui::Frame::new().inner_margin(Margin::symmetric(16, 12)).show(ui, |ui| {
+                        ui.set_max_width(ui.available_width().min(max_w));
+                        ui.spacing_mut().item_spacing.y = 12.0;
+                        match page {
+                            Page::Keys => self.keys_page(ui),
+                            Page::Indexes => self.indexes_page(ui),
+                            Page::ForeignKeys => self.fk_page(ui, cx),
+                            Page::Checks => self.checks_page(ui),
+                            Page::Triggers => self.triggers_page(ui),
+                            Page::Options => self.options_page(ui),
+                            Page::Columns => {}
+                        }
+                    });
+                });
+            }
+        }
     }
 
     fn next(&mut self) -> Uid {
@@ -941,6 +1039,9 @@ impl TableDesignerTab {
     }
 
     fn start_execute(&mut self, cx: &mut AppContext) {
+        if !self.is_ready() {
+            return;
+        }
         let stmts = self.statements();
         if stmts.is_empty() || !self.issues().is_empty() || self.exec.is_some() {
             return;
@@ -1036,7 +1137,8 @@ impl TableDesignerTab {
                         self.table = Some(ObjectRef::table(self.schema.schema.clone(), name).with_database(self.schema.database.clone()));
                         self.original = None;
                         cx.push(AppCommand::RefreshMetadata { connection: self.conn.clone(), object: None, schema: Some(self.schema.clone()) });
-                    } else if !transactional_ddl(self.kind) && !self.creating {
+                    } else if !transactional_ddl(self.kind) && !self.creating && applied > 0 {
+                        cx.push(AppCommand::RefreshMetadata { connection: self.conn.clone(), object: None, schema: Some(self.schema.clone()) });
                         text.push_str("\n\n");
                         text.push_str(tr("Statements before the failing one were applied; reload the table before continuing."));
                     }
@@ -1130,22 +1232,21 @@ impl TableDesignerTab {
     /// The pages, each with its count (in the warning colours on a page with a problem).
     fn pages_ui(&mut self, ui: &mut Ui) {
         let faulty: Vec<Page> = self.page_issues().into_iter().filter_map(|(p, _)| p).collect();
-        let m = &self.model;
-        let n = |k: usize| Some(k.to_string());
         let pages = [
-            (Page::Columns, tr("Columns"), n(m.columns.len())),
-            (Page::Keys, tr("Keys"), n(usize::from(!m.pk.is_empty()) + m.uniques.len())),
-            (Page::Indexes, tr("Indexes"), n(m.indexes.len())),
-            (Page::ForeignKeys, tr("Foreign keys"), n(m.fks.len())),
-            (Page::Checks, tr("Checks"), n(m.checks.len())),
-            (Page::Triggers, tr("Triggers"), n(m.triggers.len())),
-            (Page::Options, tr("Options"), None),
+            (Page::Columns, tr("Columns")),
+            (Page::Keys, tr("Keys")),
+            (Page::Indexes, tr("Indexes")),
+            (Page::ForeignKeys, tr("Foreign keys")),
+            (Page::Checks, tr("Checks")),
+            (Page::Triggers, tr("Triggers")),
+            (Page::Options, tr("Options")),
         ];
         // As the design's page tabs: 16 from the sides, 18 apart.
         egui::Frame::new().inner_margin(Margin::symmetric(16, 0)).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 18.0;
-                for (page, label, count) in pages {
+                for (page, label) in pages {
+                    let count = self.count(page).map(|n| n.to_string());
                     let r = kit::underline_tab(ui, None, label, count.as_deref(), self.page == page, 34.0);
                     if let Some(count) = count.as_deref().filter(|_| faulty.contains(&page)) {
                         warn_badge(ui, r.rect, count);
@@ -1160,8 +1261,10 @@ impl TableDesignerTab {
         parts::hline(ui);
     }
 
-    fn columns_page(&mut self, ui: &mut Ui) {
-        egui::Frame::new().inner_margin(Margin::symmetric(16, 10)).show(ui, |ui| {
+    fn columns_page(&mut self, ui: &mut Ui, embedded: bool) {
+        let side = if embedded { 0 } else { 16 };
+        let row_height = if embedded { 31.0 } else { ROW_H };
+        egui::Frame::new().inner_margin(Margin { left: side, right: side, top: if embedded { 0 } else { 10 }, bottom: 8 }).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
             self.page_issues_ui(ui, Page::Columns);
             ui.horizontal(|ui| {
@@ -1203,7 +1306,7 @@ impl TableDesignerTab {
         let Model { columns, pk, .. } = &mut self.model;
         let n = columns.len();
         let mut remove: Option<Uid> = None;
-        egui::Frame::new().inner_margin(Margin { left: 16, right: 16, top: 0, bottom: 12 }).show(ui, |ui| {
+        egui::Frame::new().inner_margin(Margin { left: side, right: side, top: 0, bottom: 12 }).show(ui, |ui| {
             table_frame(ui, |ui| {
                 // The mockup's grid (36, 1.2fr, 1.3fr, 84, 70, 1fr, 44, 50, 1.4fr of the table's
                 // width, and 46 for the row's remove button), each cell padded by 10: the columns
@@ -1211,7 +1314,7 @@ impl TableDesignerTab {
                 let line_x = ui.max_rect().x_range().expand(CELL_PAD);
                 let unit = ((line_x.span() - (36.0 + 84.0 + 70.0 + 44.0 + 50.0 + 46.0)) / 4.9).max(50.0);
                 let w = |design: f32| (design - 2.0 * CELL_PAD).max(16.0);
-                let max_h = (ui.available_height() - HEADER_H - 4.0).max(ROW_H * 2.0);
+                let max_h = (ui.available_height() - HEADER_H - 4.0).max(row_height * 2.0);
                 TableBuilder::new(ui)
                     .id_salt(("td_cols", uid))
                     .striped(true)
@@ -1252,7 +1355,7 @@ impl TableDesignerTab {
                         }
                     })
                     .body(|body| {
-                        body.rows(ROW_H, n, |mut row| {
+                        body.rows(row_height, n, |mut row| {
                             let i = row.index();
                             let Some(c) = columns.get_mut(i) else { return };
                             let cu = c.uid;
@@ -1265,13 +1368,20 @@ impl TableDesignerTab {
                                 }
                             });
                             row.col(|ui| {
-                                focus |= field(ui, &mut c.name, ("td_cn", uid, cu), f32::INFINITY, FIELD_H, "", false).gained_focus();
+                                let name = field(ui, &mut c.name, ("td_cn", uid, cu), f32::INFINITY, FIELD_H, "", false);
+                                focus |= name.gained_focus();
+                                if let Some(collation) = &c.base.collation {
+                                    name.on_hover_text(format!("{} · {} {collation}", c.name, tr("Collation")));
+                                } else {
+                                    name.on_hover_text(&c.name);
+                                }
                             });
                             row.col(|ui| {
                                 // The type is typed, or picked from the common ones: the caret
                                 // inside the field's right end, as a select box's.
                                 let r = field_ex(ui, &mut c.type_text, ("td_ct", uid, cu), f32::INFINITY, FIELD_H, "", true, 28);
                                 focus |= r.gained_focus();
+                                let r = r.on_hover_text(join_type(&c.type_text, &c.length));
                                 let caret = Rect::from_center_size(egui::pos2(r.rect.right() - 14.0, r.rect.center().y), vec2(22.0, 22.0));
                                 let b =
                                     ui.scope_builder(egui::UiBuilder::new().max_rect(caret), |ui| kit::icon_button_ex(ui, icon::CARET_DOWN, tr("Common types"), false, 22.0)).inner;
@@ -1295,7 +1405,15 @@ impl TableDesignerTab {
                                 kit::checkbox(ui, &mut c.not_null, "");
                             });
                             row.col(|ui| {
-                                focus |= field(ui, &mut c.default, ("td_cd", uid, cu), f32::INFINITY, FIELD_H, "", true).gained_focus();
+                                if let Some(expr) = &c.base.generated {
+                                    ui.add(egui::Label::new(format!("AS ({expr})")).truncate()).on_hover_text(expr);
+                                } else {
+                                    let default = field(ui, &mut c.default, ("td_cd", uid, cu), f32::INFINITY, FIELD_H, "", true);
+                                    focus |= default.gained_focus();
+                                    if !c.default.is_empty() {
+                                        default.on_hover_text(&c.default);
+                                    }
+                                }
                             });
                             row.col(|ui| {
                                 let mut on = pk.contains(&cu);
@@ -2509,6 +2627,10 @@ impl TabView for TableDesignerTab {
         Some(&self.conn)
     }
 
+    fn schema_context(&self) -> Option<SchemaRef> {
+        Some(self.schema.clone())
+    }
+
     fn dedupe_key(&self) -> Option<String> {
         self.table.as_ref().map(|t| format!("table-designer:{}:{}:{}", self.conn, t.database.as_deref().unwrap_or(""), t.display_path()))
     }
@@ -2620,32 +2742,15 @@ impl TabView for TableDesignerTab {
                     self.preview_ui(ui)
                 });
         }
-        egui::CentralPanel::default().frame(egui::Frame::new()).show(ui, |ui| match self.page {
-            Page::Columns => self.columns_page(ui),
-            page => {
-                // One width for every page: their cards and tables end at the same edge.
-                let max_w = 1040.0;
-                egui::ScrollArea::vertical().id_salt(("td_page", self.uid)).auto_shrink([false, false]).show(ui, |ui| {
-                    egui::Frame::new().inner_margin(Margin::symmetric(16, 12)).show(ui, |ui| {
-                        ui.set_max_width(ui.available_width().min(max_w));
-                        ui.spacing_mut().item_spacing.y = 12.0;
-                        match page {
-                            Page::Keys => self.keys_page(ui),
-                            Page::Indexes => self.indexes_page(ui),
-                            Page::ForeignKeys => self.fk_page(ui, cx),
-                            Page::Checks => self.checks_page(ui),
-                            Page::Triggers => self.triggers_page(ui),
-                            Page::Options => self.options_page(ui),
-                            Page::Columns => {}
-                        }
-                    });
-                });
-            }
-        });
+        egui::CentralPanel::default().frame(egui::Frame::new()).show(ui, |ui| self.page_body(ui, cx, self.page, false));
         self.dialogs(ui, cx);
         if self.exec.is_some() {
             ui.ctx().request_repaint_after(Duration::from_millis(100));
         }
+    }
+
+    fn focus_context(&self) -> crate::keys::ActionContext {
+        crate::keys::ActionContext::SqlEditor
     }
 
     fn action_enabled(&self, action: crate::keys::Action) -> Option<bool> {
@@ -2657,7 +2762,7 @@ impl TabView for TableDesignerTab {
 
     fn on_action(&mut self, action: crate::keys::Action, _cx: &mut AppContext) -> bool {
         if action == crate::keys::Action::Save {
-            if self.page_issues().is_empty() && !self.statements().is_empty() && self.exec.is_none() {
+            if self.is_ready() && self.is_dirty() && self.page_issues().is_empty() && !self.statements().is_empty() && self.exec.is_none() {
                 self.confirm = true;
             }
             return true;

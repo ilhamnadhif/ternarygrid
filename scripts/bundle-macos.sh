@@ -54,16 +54,17 @@ cp "$BIN" "$APP/Contents/MacOS/ternarygrid"
 # have a white background), then build an .icns with iconutil.
 ICONSET="$DIST/TernaryGrid.iconset"
 rm -rf "$ICONSET" && mkdir -p "$ICONSET"
-TMP_ICON="$(mktemp -d)"
-SRC_PNG="$TMP_ICON/icon.png"
-swift scripts/render-icon.swift crates/ternarygrid-app/assets/icon.svg "$SRC_PNG" 1024
-for size in 16 32 64 128 256 512; do
-  sips -z $size $size "$SRC_PNG" --out "$ICONSET/icon_${size}x${size}.png" >/dev/null
-  double=$((size * 2))
-  sips -z $double $double "$SRC_PNG" --out "$ICONSET/icon_${size}x${size}@2x.png" >/dev/null
+# Render each size directly, like TernaryCode. Downsampling the 1024px
+# bitmap with sips adds a pixel to the inset on small Dock icons.
+render_icon() {
+  swift scripts/render-icon.swift crates/ternarygrid-app/assets/icon.svg "$2" "$1"
+}
+for size in 16 32 128 256 512; do
+  render_icon "$size" "$ICONSET/icon_${size}x${size}.png"
+  render_icon "$((size * 2))" "$ICONSET/icon_${size}x${size}@2x.png"
 done
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/TernaryGrid.icns"
-rm -rf "$ICONSET" "$TMP_ICON"
+rm -rf "$ICONSET"
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

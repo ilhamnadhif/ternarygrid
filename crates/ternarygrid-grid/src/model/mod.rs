@@ -1203,10 +1203,21 @@ impl ResultModel {
     }
 
     /// Parse text for column `col` strictly as a typed literal (`CellValue::Value`).
-    /// Never promotes unparseable text into a raw SQL [`CellValue::Expr`]; used for
-    /// clipboard paste so untrusted clipboard content cannot inject SQL expressions.
     pub fn parse_literal_for_column(&self, col: usize, text: &str) -> Result<CellValue, String> {
         self.parse_cell_inner(col, text, false)
+    }
+
+    /// Clipboard input may request the current timestamp, but never supplies SQL.
+    /// Emit only fixed tokens on temporal columns. Text stays a bound literal.
+    pub(crate) fn parse_paste_for_column(&self, col: usize, text: &str) -> Result<CellValue, String> {
+        let trimmed = text.trim();
+        let token = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"')).unwrap_or(trimmed);
+        if self.columns.get(col).is_some_and(|c| matches!(c.kind, DataKind::Date | DataKind::Time | DataKind::TimeTz | DataKind::DateTime | DataKind::DateTimeTz))
+            && let Some(token) = ["now()", "CURRENT_TIMESTAMP"].into_iter().find(|t| token.eq_ignore_ascii_case(t))
+        {
+            return Ok(CellValue::Expr(token.into()));
+        }
+        self.parse_literal_for_column(col, text)
     }
 
     fn parse_cell_inner(&self, col: usize, text: &str, allow_expr: bool) -> Result<CellValue, String> {
@@ -1505,10 +1516,13 @@ impl ResultModel {
                 let value = if nulls.and_then(|n| n.get(i)?.get(j).copied()).unwrap_or(false) {
                     CellValue::Value(Value::Null)
                 } else {
-                    self.parse_literal_for_column(c, text).map_err(|e| trf("Row {}: {}", &[&(row + i + 1), &e]))?
+                    self.parse_paste_for_column(c, text).map_err(|e| trf("Row {}: {}", &[&(row + i + 1), &e]))?
                 };
                 parsed.push((row + i, c, value));
             }
+        }
+        if parsed.is_empty() {
+            return Ok(0);
         }
         // Check editability of target cells that already exist.
         for (r, c, _) in &parsed {

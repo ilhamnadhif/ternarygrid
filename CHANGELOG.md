@@ -3,6 +3,16 @@
 All notable changes to TernaryGrid. The newest version comes first; TernaryGrid shows the
 notes of a new version once after it was updated (Help → What's new).
 
+## 0.7.13 — 2026-12-19
+
+### Changed
+- **Table properties.** Edit columns, keys, checks, foreign keys, indexes, triggers and options directly in the table tab. Save or press Cmd/Ctrl+S to review SQL before applying changes. Revert discards the schema draft. Views and read-only connections retain their inspection grids.
+- **New connection.** The initial list shows one entry per driver. Search by product name to use a compatible service's connection defaults.
+
+### Fixed
+- **Timestamp paste.** Paste `now()` or `CURRENT_TIMESTAMP` into a temporal cell or selection. Text columns keep the literal text and other clipboard expressions remain restricted.
+- **macOS icon.** Render each Dock icon size from the vector artwork to match TernaryCode's insets at small sizes.
+
 ## 0.7.12 — 2026-11-26
 
 ### Fixed

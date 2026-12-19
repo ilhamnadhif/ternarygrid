@@ -287,7 +287,7 @@ impl Shots {
         self.frames(3);
         self.wait("the designer", |h| {
             let (_, tab) = h.state_mut().dock.find_active_focused().expect("a focused tab");
-            tab.view.as_any_mut().downcast_mut::<TableDesignerTab>().is_some_and(|d| d.is_ready())
+            tab.view.as_any_mut().downcast_mut::<TableDesignerTab>().is_some_and(|d| d.is_ready()) || has(h, "Add column")
         });
         self.frames(3);
     }

@@ -586,7 +586,7 @@ pub(crate) fn paste_into(model: &mut ResultModel, state: &mut DataGridState, tex
                         let v = if nulls.as_ref().is_some_and(|n| n[0][0]) {
                             crate::model::CellValue::Value(Value::Null)
                         } else {
-                            model.parse_literal_for_column(visible[p], &block[0][0])?
+                            model.parse_paste_for_column(visible[p], &block[0][0])?
                         };
                         edits.push((r, visible[p], v));
                     }
@@ -599,6 +599,9 @@ pub(crate) fn paste_into(model: &mut ResultModel, state: &mut DataGridState, tex
     }
     let columns: Vec<usize> = visible[start..].iter().copied().take(width).collect();
     let n = model.paste_block(row, &block, &columns, nulls.as_deref())?;
+    if n == 0 {
+        return Ok(0);
+    }
     // Select the pasted block.
     let last_row = row + block.len() - 1;
     let last_col = start + columns.len().saturating_sub(1);

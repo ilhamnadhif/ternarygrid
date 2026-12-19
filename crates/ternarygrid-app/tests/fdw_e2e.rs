@@ -31,7 +31,8 @@ async fn postgres_fdw_script_imports_a_schema() {
         let mut spec = spec_for(&cfg);
         // the database server reaches itself on its own port
         spec.host = "127.0.0.1".into();
-        spec.port = Some(5432);
+        let port = ternarygrid_core::driver::query_scalar(main.as_mut(), "SHOW port", &[]).await.unwrap();
+        spec.port = Some(port.to_text().parse().unwrap());
         spec.remote_schema = schema.clone();
         spec.local_schema = "imported".into();
         let script = fdw_script(&spec).unwrap();

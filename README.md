@@ -15,8 +15,8 @@ millions of rows never have to fit in memory.
 
 - **Many databases, one interface**: PostgreSQL, MySQL, MariaDB, SQLite, SQL Server, Oracle,
   CockroachDB, ClickHouse, Cassandra / ScyllaDB, Redis, MongoDB and Elasticsearch / OpenSearch, all
-  with drivers written in Rust (no Java, no Oracle Client). Compatible products have their own entry
-  with the right defaults: YugabyteDB, TimescaleDB, Supabase, Neon, Redshift, AlloyDB, Greenplum,
+  with drivers written in Rust (no Java, no Oracle Client). Search by product name in New Connection
+  to load the defaults for YugabyteDB, TimescaleDB, Supabase, Neon, Redshift, AlloyDB, Greenplum,
   QuestDB, CrateDB, TiDB, OceanBase, Doris, StarRocks, SingleStore, PlanetScale, Azure SQL Database,
   Amazon Keyspaces, Valkey, Dragonfly, KeyDB, MongoDB Atlas, FerretDB, Amazon DocumentDB, Azure
   Cosmos DB for MongoDB and Amazon OpenSearch Service.

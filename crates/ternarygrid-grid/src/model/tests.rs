@@ -614,14 +614,14 @@ fn sql_functions_in_typed_columns_are_saved_as_typed() {
     assert_eq!(stmts[0].0, "UPDATE app.people SET at = now() WHERE id = $1");
     assert_eq!(stmts[1], ("UPDATE app.people SET note = $1 WHERE id = $2".to_string(), vec![Value::text("now()"), Value::Int(2)]));
     assert!(m.change_preview_sql(&d).contains("SET at = now() WHERE id = 1"));
-    // A new row with an expression; inline edit accepts expressions while paste rejects them.
+    // A new row with an expression.
     let r = m.add_row(None).unwrap();
     m.set_cell(r, 0, "3").unwrap();
     m.set_cell(r, 1, "CURRENT_TIMESTAMP").unwrap();
     let stmts = m.change_statements(&d);
     assert_eq!(stmts.last().unwrap(), &("INSERT INTO app.people (id, at) VALUES ($1, CURRENT_TIMESTAMP)".to_string(), vec![Value::Int(3)]));
     assert!(m.generate_rows_sql(crate::grid::SqlKind::Update, &[0], &d, "app.people").contains("at = now()"));
-    // Clipboard paste must never promote text into raw SQL expressions.
+    // Clipboard paste rejects computed expressions and non-temporal targets.
     assert!(m.paste_block(1, &[vec!["now() - interval '1 day'".into()]], &[1], None).is_err());
     assert!(m.paste_block(1, &[vec!["now()".into()]], &[0], None).is_err());
     // Explicit inline edit still supports safe expressions, while rejecting SQL injection payloads.
@@ -637,13 +637,34 @@ fn sql_functions_in_typed_columns_are_saved_as_typed() {
 }
 
 #[test]
-fn paste_block_never_promotes_sql_expressions() {
+fn clipboard_events_paste_now_into_a_timestamp_range() {
+    use crate::test_support::GridHarness;
+    use egui::{Event, Key, Modifiers, PointerButton};
+    let mut h = GridHarness::new(timestamp_model());
+    h.click_at(h.cell_center(0, 1), PointerButton::Primary, Modifiers::NONE);
+    h.frame(vec![Event::Paste("\"now()\"".into())]);
+    assert_eq!(h.model.cell(0, 1), Some(Value::text("now()")));
+    h.frame(vec![Event::Copy]);
+    let text = h.copied().unwrap();
+    h.key(Key::ArrowDown, Modifiers::SHIFT);
+    h.frame(vec![Event::Paste(text)]);
+    assert_eq!(h.model.change_preview_sql(&PgLike(GenericDialect::new())).matches("at = now()").count(), 2);
+    assert!(h.model.undo());
+    assert!(!h.model.is_cell_modified(1, 1));
+}
+
+#[test]
+fn paste_block_accepts_only_fixed_timestamp_tokens_for_temporal_columns() {
     let mut m = timestamp_model();
     let d = PgLike(GenericDialect::new());
-    // Pasting SQL expressions into typed columns (Int, DateTimeTz) must return a parse error.
     assert!(m.paste_block(0, &[vec!["now()".into()]], &[0], None).is_err());
-    assert!(m.paste_block(0, &[vec!["now()".into()]], &[1], None).is_err());
-    assert!(m.paste_block(0, &[vec!["CURRENT_TIMESTAMP".into()]], &[1], None).is_err());
+    assert!(m.paste_block(0, &[vec!["now()".into()], vec!["other()".into()]], &[1], None).is_err());
+    assert!(m.parse_literal_for_column(1, "now()").is_err());
+    assert!(!m.has_changes());
+    assert_eq!(m.paste_block(0, &[vec![" NoW() ".into()], vec!["current_timestamp".into()]], &[1], None).unwrap(), 2);
+    let sql = m.change_preview_sql(&d);
+    assert!(sql.contains("at = now()") && sql.contains("at = CURRENT_TIMESTAMP"));
+    m.undo();
     assert!(!m.has_changes());
     // Pasting into a text column still stores it as a plain parameterized string literal.
     assert_eq!(m.paste_block(0, &[vec!["now()".into()]], &[2], None).unwrap(), 1);

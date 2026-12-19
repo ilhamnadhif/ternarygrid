@@ -363,7 +363,7 @@ fn sql_functions_in_timestamps_are_saved_and_read_back() {
             let p = view.panel.as_mut().unwrap();
             let col = |n: &str| p.model.columns().iter().position(|c| c.name.eq_ignore_ascii_case(n)).unwrap();
             let (id_col, at_col, note_col) = (col("id"), col("at"), col("note"));
-            p.model.set_cell(0, at_col, func).unwrap_or_else(|e| panic!("{name}: {e}"));
+            p.model.paste_block(0, &[vec![func.into()]], &[at_col], None).unwrap_or_else(|e| panic!("{name}: {e}"));
             assert!(p.model.is_cell_modified(0, at_col), "{name}");
             // In a text column it stays text.
             p.model.set_cell(0, note_col, "now()").unwrap();

@@ -873,9 +873,6 @@ impl TernaryGridApp {
             AppCommand::CreateTable { connection, schema } => {
                 self.open_tab(Box::new(crate::tabs::table_designer::TableDesignerTab::create(connection, schema)));
             }
-            AppCommand::EditTable { connection, table } => {
-                self.open_tab(Box::new(crate::tabs::table_designer::TableDesignerTab::edit(connection, table)));
-            }
             AppCommand::OpenSearch { connection, data } => {
                 self.open_tab(Box::new(crate::tabs::search::SearchTab::new(connection, data)));
             }

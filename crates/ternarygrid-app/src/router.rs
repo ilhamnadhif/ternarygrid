@@ -90,24 +90,32 @@ pub fn route(app: &mut TernaryGridApp, _ctx: &egui::Context, cmd: AppCommand) {
                 }
             }
         }
-        AppCommand::OpenObject { connection, object, page } => {
-            let key = crate::tabs::object::ObjectEditorTab::key(&connection, &object);
-            let existing = app.dock.iter_all_tabs().find(|(_, t)| t.view.dedupe_key().as_deref() == Some(key.as_str())).map(|(p, _)| p);
-            match existing {
-                Some(path) => {
-                    // Focus its leaf too: the page below is set on the focused leaf's active tab.
-                    app.focus_tab_path(path);
-                    if let Some((_, tab)) = app.dock.find_active_focused()
-                        && let Some(t) = tab.view.as_any_mut().downcast_mut::<crate::tabs::object::ObjectEditorTab>()
-                    {
-                        t.page = page;
-                    }
-                }
-                None => {
-                    app.open_tab(Box::new(crate::tabs::object::ObjectEditorTab::new(connection, object, page)));
+        AppCommand::OpenObject { connection, object, page } => open_object(app, connection, object, Some(page)),
+        AppCommand::EditTable { connection, table } => open_object(app, connection, table, None),
+        _ => app.toasts.info(tr("This feature is not available in this build yet.")),
+    }
+}
+
+/// An edit command always selects Columns, even when the table is already open.
+fn open_object(app: &mut TernaryGridApp, connection: String, object: ternarygrid_core::ObjectRef, page: Option<crate::command::ObjectPage>) {
+    let key = crate::tabs::object::ObjectEditorTab::key(&connection, &object);
+    let existing = app.dock.iter_all_tabs().find(|(_, t)| t.view.dedupe_key().as_deref() == Some(key.as_str())).map(|(p, _)| p);
+    match existing {
+        Some(path) => {
+            // Focus its leaf too: the page below is set on the focused leaf's active tab.
+            app.focus_tab_path(path);
+            if let Some((_, tab)) = app.dock.find_active_focused()
+                && let Some(t) = tab.view.as_any_mut().downcast_mut::<crate::tabs::object::ObjectEditorTab>()
+            {
+                if let Some(page) = page {
+                    t.page = page;
+                } else {
+                    t.show_columns();
                 }
             }
         }
-        _ => app.toasts.info(tr("This feature is not available in this build yet.")),
+        None => {
+            app.open_tab(Box::new(crate::tabs::object::ObjectEditorTab::new(connection, object, page.unwrap_or(crate::command::ObjectPage::Properties))));
+        }
     }
 }

@@ -2994,25 +2994,27 @@ fn object_editor_properties_layout_and_geometry() {
     // 1. Standard desktop viewport (1400 x 900) on table `users` (25 columns, 25 incoming FKs).
     let (mut h, conn) = open_harness(egui::vec2(1400.0, 900.0));
     h.state_mut().push_command(AppCommand::OpenObject { connection: conn.clone(), object: ObjectRef::table(Some("main".into()), "users"), page: ObjectPage::Properties });
-    wait(&mut h, "users columns rendered", |h| has(h, "email") && has(h, "Edit table"));
+    wait(&mut h, "users columns rendered", |h| has(h, "Add column") && !has(h, "Edit table"));
     frames(&mut h, 3);
 
     let viewport = h.ctx.content_rect();
     let props_tab = pane_rect(&h, "Properties");
     let cols_pill = pane_rect(&h, "Columns");
-    let edit_btn = pane_rect(&h, "Edit table");
+    let edit_btn = pane_rect(&h, "Save");
 
     // Sub-page pill bar MUST sit immediately below header (never vertically centered mid-screen!).
     let sub_gap = cols_pill.top() - props_tab.bottom();
     assert!((0.0..=30.0).contains(&sub_gap), "Properties sub-bar drifted from header: props_tab={props_tab:?}, cols_pill={cols_pill:?}, gap={sub_gap}");
     assert!(
         (edit_btn.center().y - cols_pill.center().y).abs() <= 4.0 && edit_btn.left() > cols_pill.right(),
-        "Edit table must align on the same row to the right of pills: cols_pill={cols_pill:?}, edit_btn={edit_btn:?}"
+        "Save must align on the same row to the right of pills: cols_pill={cols_pill:?}, edit_btn={edit_btn:?}"
     );
 
     // Columns table header & rows MUST render directly below the sub-bar and inside the viewport.
-    let col_hdr = pane_rect(&h, "Type");
-    let email_row = pane_rect(&h, "email");
+    let col_hdr = pane_rect(&h, "Data type");
+    let email_field =
+        |h: &H| h.query_all_by_role(egui::accesskit::Role::TextInput).find(|n| n.accesskit_node().value().as_deref() == Some("email")).expect("editable email column").rect();
+    let email_row = email_field(&h);
     assert!(
         col_hdr.top() > cols_pill.bottom() && col_hdr.top() - cols_pill.bottom() <= 60.0,
         "Columns header must start right under sub-bar: cols_pill={cols_pill:?}, col_hdr={col_hdr:?}"
@@ -3024,11 +3026,12 @@ fn object_editor_properties_layout_and_geometry() {
 
     // Visit every Properties sub-page and verify pinned sub-bar + visible content below it.
     let sub_checks: &[(&str, &str)] = &[
-        ("Constraints", "Definition"),
-        ("Foreign keys", "orgs"),
+        ("Keys", "Primary key"),
+        ("Checks", "Add check"),
+        ("Foreign keys", "Add foreign key"),
         ("References", "child_00"),
-        ("Indexes", "idx_users_email"),
-        ("Triggers", "trg_users_audit"),
+        ("Indexes", "Add index"),
+        ("Triggers", "Add trigger"),
         ("Partitions", "No partitions."),
         ("Virtual model", "Virtual key"),
     ];
@@ -3098,21 +3101,99 @@ fn object_editor_properties_layout_and_geometry() {
     no_errors(&mut h, "view properties and metadata cache");
 
     // 3. Narrow viewport (760 x 700, navigator visible → ~480 px tab pane): sub-bar scrolls horizontally
-    //    without pushing Edit table off-screen or hiding the Columns table below.
+    //    without pushing Save off-screen or hiding the Columns table below.
     let (mut nh, nconn) = open_harness(egui::vec2(760.0, 700.0));
     nh.state_mut().push_command(AppCommand::OpenObject { connection: nconn, object: ObjectRef::table(Some("main".into()), "users"), page: ObjectPage::Properties });
-    wait(&mut nh, "narrow users columns rendered", |h| has(h, "email") && has(h, "Edit table"));
+    wait(&mut nh, "narrow users columns rendered", |h| has(h, "Add column") && !has(h, "Edit table"));
     frames(&mut nh, 3);
     let nview = nh.ctx.content_rect();
     let nprops = pane_rect(&nh, "Properties");
     let ncols = pane_rect(&nh, "Columns");
-    let nedit = pane_rect(&nh, "Edit table");
-    let nemail = pane_rect(&nh, "email");
+    let nedit = pane_rect(&nh, "Save");
+    let nemail = email_field(&nh);
     assert!((0.0..=30.0).contains(&(ncols.top() - nprops.bottom())), "narrow sub-bar gap: {}", ncols.top() - nprops.bottom());
-    assert!((nedit.center().y - ncols.center().y).abs() <= 4.0 && nedit.right() <= nview.right(), "narrow Edit table rect={nedit:?}, view={nview:?}");
+    assert!((nedit.center().y - ncols.center().y).abs() <= 4.0 && nedit.right() <= nview.right(), "narrow Save rect={nedit:?}, view={nview:?}");
     assert!(
         nemail.top() > ncols.bottom() && nemail.top() - ncols.bottom() <= 140.0 && nemail.bottom() <= nview.bottom(),
         "narrow Columns row must stay visible near top: ncols={ncols:?}, nemail={nemail:?}, nview={nview:?}"
     );
     no_errors(&mut nh, "narrow object properties");
+}
+
+#[test]
+fn postgres_column_edits_stay_in_the_object_tab() {
+    use ternarygrid_app::command::ObjectPage;
+    use ternarygrid_core::driver::{execute_update, query_scalar};
+    let Some((_dir, mut h, cfg, password, current)) = pg_harness(|_| {}) else { return };
+    let backend = Backend::new().unwrap();
+    let driver = ternarygrid_app::driver_registry().get(ternarygrid_core::DbKind::Postgres).unwrap();
+    let params = ternarygrid_core::ConnectParams::from_config(&cfg, password);
+    let mut db = backend.block_on(driver.connect(&params)).unwrap();
+    let name = format!("tg_edit_{}", uuid::Uuid::new_v4().simple());
+    backend.block_on(execute_update(db.as_mut(), &format!("CREATE TABLE public.{name} (id bigserial PRIMARY KEY, created_at timestamptz DEFAULT now())"), &[])).unwrap();
+    let table = ternarygrid_core::ObjectRef::table(Some("public".into()), name.clone()).with_database(Some(current));
+    let open = |page| AppCommand::OpenObject { connection: cfg.id.clone(), object: table.clone(), page };
+    h.state_mut().push_command(open(ObjectPage::Properties));
+    wait(&mut h, "editable columns", |h| has(h, "Add column"));
+    let tabs = tab_titles(&h);
+    click(&mut h, "Add column");
+    wait(&mut h, "dirty schema", |h| has(h, "Revert"));
+    click(&mut h, "Revert");
+    assert!(!h.state().dock.iter_all_tabs().any(|(_, t)| t.view.is_dirty()));
+    h.query_all_by_role(egui::accesskit::Role::TextInput).find(|n| n.accesskit_node().value().as_deref() == Some("created_at")).expect("editable date column").click();
+    frames(&mut h, 2);
+    h.key_press_modifiers(CMD, Key::A);
+    h.event(egui::Event::Text("updated_at".into()));
+    frames(&mut h, 2);
+    click(&mut h, "Add column");
+    h.state_mut().push_command(open(ObjectPage::Ddl));
+    wait(&mut h, "DDL", |h| has(h, "Open in SQL editor"));
+    h.state_mut().push_command(AppCommand::EditTable { connection: cfg.id.clone(), table });
+    wait(&mut h, "draft restored", |h| has(h, "Revert") && has(h, "Add column"));
+    assert_eq!(tab_titles(&h), tabs);
+    h.key_press_modifiers(CMD, Key::S);
+    wait(&mut h, "SQL preview", |h| has(h, "Apply changes"));
+    click(&mut h, "Cancel");
+    pause(&mut h);
+    h.query_all_by_label("Save").next().expect("Save").click();
+    wait(&mut h, "confirm save", |h| has(h, "Apply changes"));
+    pause(&mut h);
+    h.query_all_by_label("Apply changes").next().expect("Apply changes").click();
+    wait(&mut h, "saved schema", |h| !h.state().dock.iter_all_tabs().any(|(_, t)| t.view.is_dirty()) && has(h, "Add column"));
+    assert_eq!(tab_titles(&h), tabs);
+    let sql = format!("SELECT count(*) FROM information_schema.columns WHERE table_schema='public' AND table_name='{name}'");
+    let count = backend.block_on(query_scalar(db.as_mut(), &sql, &[])).unwrap();
+    backend.block_on(execute_update(db.as_mut(), &format!("INSERT INTO public.{name} (updated_at) VALUES ('2001-01-01')"), &[])).unwrap();
+    h.query_all_by_label("Data").next().expect("Data page").click();
+    wait(&mut h, "saved columns in Data", |h| grid_label(h).contains("1 row") && grid_label(h).contains("3 columns"));
+    let left = h.query_all_by_label_contains("Data grid,").next().unwrap().rect().left();
+    click_first_row(&mut h, left + 12.0, Modifiers::NONE);
+    h.key_press(Key::ArrowRight);
+    frames(&mut h, 2);
+    assert!(grid_label(&h).contains("updated_at"), "{}", grid_label(&h));
+    h.event(egui::Event::Paste("now()".into()));
+    frames(&mut h, 3);
+    assert!(h.state().dock.iter_all_tabs().any(|(_, t)| t.view.is_dirty()));
+    h.key_press_modifiers(CMD, Key::S);
+    wait(&mut h, "timestamp saved", |h| !h.state().dock.iter_all_tabs().any(|(_, t)| t.view.is_dirty()));
+    let sql = format!("SELECT count(*) FROM public.{name} WHERE updated_at BETWEEN now() - interval '5 minutes' AND now()");
+    let recent = backend.block_on(query_scalar(db.as_mut(), &sql, &[])).unwrap();
+    h.state_mut().conns.disconnect_all(&backend);
+    backend.block_on(execute_update(db.as_mut(), &format!("DROP TABLE public.{name}"), &[])).unwrap();
+    assert_eq!(count.to_text(), "3");
+    assert_eq!(recent.to_text(), "1");
+}
+
+#[test]
+fn connection_picker_shows_drivers_then_searches_compatible_products() {
+    let (_dir, mut h, _) = setup();
+    let ctx = h.ctx.clone();
+    h.state_mut().dispatch_action(&ctx, Action::NewConnection);
+    frames(&mut h, 20);
+    assert!(has(&h, "PostgreSQL") && has(&h, "MySQL"));
+    assert!(!has(&h, "Supabase") && !has(&h, "PlanetScale"));
+    field_with_hint(&mut h, "Filter databases", "supabase");
+    assert!(has(&h, "Supabase"));
+    click(&mut h, "Supabase");
+    assert!(has(&h, "Save and connect"));
 }

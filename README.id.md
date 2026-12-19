@@ -14,8 +14,8 @@ hasil query jutaan baris tidak perlu muat di memori.
 
 - **Banyak database, satu antarmuka**: PostgreSQL, MySQL, MariaDB, SQLite, SQL Server, Oracle,
   CockroachDB, ClickHouse, Cassandra / ScyllaDB, Redis, MongoDB, dan Elasticsearch / OpenSearch,
-  semuanya dengan driver yang ditulis dalam Rust (tanpa Java, tanpa Oracle Client). Produk yang
-  kompatibel punya entri sendiri dengan default yang sesuai: YugabyteDB, TimescaleDB, Supabase, Neon,
+  semuanya dengan driver yang ditulis dalam Rust (tanpa Java, tanpa Oracle Client). Cari nama produk di
+  dialog koneksi baru untuk memuat pengaturan bawaan YugabyteDB, TimescaleDB, Supabase, Neon,
   Redshift, AlloyDB, Greenplum, QuestDB, CrateDB, TiDB, OceanBase, Doris, StarRocks, SingleStore,
   PlanetScale, Azure SQL Database, Amazon Keyspaces, Valkey, Dragonfly, KeyDB, MongoDB Atlas,
   FerretDB, Amazon DocumentDB, Azure Cosmos DB for MongoDB, dan Amazon OpenSearch Service.

@@ -834,7 +834,7 @@ fn object_pages(s: &mut Shots, conn: &str) {
         return;
     }
     s.open(conn, "orders", ObjectPage::Properties);
-    s.wait("the columns", |h| has(h, "Constraints") && has(h, "customer_id"));
+    s.wait("the columns", |h| has(h, "Keys") && has(h, "Add column"));
     {
         let nav_right = s.h.state().chrome.nav.map_or(0.0, |r| r.right());
         let top_bottom = s.h.state().chrome.top_bottom();
@@ -846,13 +846,14 @@ fn object_pages(s: &mut Shots, conn: &str) {
         };
         let props = in_pane("Properties");
         let cols = in_pane("Columns");
-        let row = in_pane("customer_id");
+        let row =
+            s.h.query_all_by_role(egui::accesskit::Role::TextInput).find(|n| n.accesskit_node().value().as_deref() == Some("customer_id")).expect("editable customer_id").rect();
         assert!((0.0..=30.0).contains(&(cols.top() - props.bottom())), "Properties sub-bar drifted: props={props:?}, cols={cols:?}");
         assert!(row.top() > cols.bottom() && row.bottom() <= s.h.ctx.content_rect().bottom(), "Properties columns table must be visible below sub-bar: cols={cols:?}, row={row:?}");
     }
     s.park();
     s.shot("obj_columns");
-    for (pill, name) in [("Constraints", "obj_constraints"), ("References", "obj_refs"), ("Triggers", "obj_triggers"), ("Virtual model", "obj_virtual")] {
+    for (pill, name) in [("Keys", "obj_keys"), ("Checks", "obj_checks"), ("References", "obj_refs"), ("Triggers", "obj_triggers"), ("Virtual model", "obj_virtual")] {
         s.click_last(pill);
         s.frames(6);
         s.park();

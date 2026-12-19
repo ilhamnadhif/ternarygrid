@@ -509,7 +509,13 @@ impl ConnectionDialog {
                     self.choose(ConnectionConfig::new(kind, ""), None);
                 }
             }
-            let mut presets: Vec<_> = PRESETS.iter().filter(|p| cx.conns.registry.get(p.kind).is_some() && matches(p.name)).collect();
+            // Show each driver once. Product-specific TLS/port defaults remain
+            // available by searching for the product or editing its configuration.
+            if needle.is_empty() && self.preset.is_none() {
+                return;
+            }
+            let mut presets: Vec<_> =
+                PRESETS.iter().filter(|p| cx.conns.registry.get(p.kind).is_some() && if needle.is_empty() { self.preset == Some(p.id) } else { matches(p.name) }).collect();
             // The design's five first, the others after them.
             const FIRST: [&str; 5] = ["supabase", "neon", "timescaledb", "planetscale", "atlas"];
             presets.sort_by_key(|p| FIRST.iter().position(|f| *f == p.id).unwrap_or(FIRST.len()));
