@@ -241,8 +241,8 @@ jobs:
           path: bench.json
 
   # A pushed tag (scripts/release.sh --ci) is built for macOS, Windows and
-  # Linux here, then published (and put into the Homebrew cask) once the tests
-  # passed.
+  # Linux here, then published (and put into the Homebrew cask) once all
+  # checks pass.
   bundle:
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: macos-15
@@ -302,7 +302,17 @@ jobs:
 
   publish:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [unit-tests, integration, integration-oldest, integration-drivers, bundle, bundle-windows, bundle-linux]
+    needs:
+      - lint
+      - audit
+      - unit-tests
+      - integration
+      - integration-oldest
+      - integration-drivers
+      - benchmarks
+      - bundle
+      - bundle-windows
+      - bundle-linux
     runs-on: macos-15
     timeout-minutes: 15
     permissions:

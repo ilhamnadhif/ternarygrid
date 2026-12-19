@@ -4,7 +4,7 @@ members = ["crates/*"]
 default-members = ["crates/ternarygrid-app"]
 
 [workspace.package]
-version = "0.7.13"
+version = "0.7.14"
 edition = "2024"
 rust-version = "1.89"
 license = "MIT OR Apache-2.0"
@@ -76,11 +76,11 @@ ureq = { version = "3", default-features = false, features = ["rustls-no-provide
 
 # --- serialization / data
 serde = { version = "1", features = ["derive", "rc"] }
-serde_json = { version = "1", features = ["preserve_order"] }
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
 chrono = { version = "0.4.41", features = ["serde"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 rust_xlsxwriter = "0.100"
-calamine = "0.38"
+calamine = "0.39"
 parquet = { version = "60", default-features = false, features = ["snap"] }
 quick-xml = "0.42"
 encoding_rs = "0.8"

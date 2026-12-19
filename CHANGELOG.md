@@ -3,6 +3,12 @@
 All notable changes to TernaryGrid. The newest version comes first; TernaryGrid shows the
 notes of a new version once after it was updated (Help → What's new).
 
+## 0.7.14 — 2026-12-19
+
+### Security
+- Updated the libraries used for spreadsheet imports, JSON processing and SSH connections to address six dependency advisories.
+- Automated releases now wait for all CI checks to pass, including the dependency audit, lint checks and benchmarks.
+
 ## 0.7.13 — 2026-12-19
 
 ### Changed
